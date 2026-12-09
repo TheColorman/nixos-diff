@@ -1,0 +1,13 @@
+[package]
+name = "nixos-diff"
+version = "0.1.0"
+edition = "2024"
+description = "Compare NixOS system closures and nixpkgs release notes"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4.5", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+similar = "2"
+ureq = { version = "3", features = ["json"] }
