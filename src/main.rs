@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -10,6 +10,8 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
 use serde::Deserialize;
 use similar::TextDiff;
+
+mod rendered_diff;
 
 const RELEASE_NOTES_DIRS: [&str; 2] = ["nixos/doc/manual/release-notes", "doc/release-notes"];
 
@@ -29,6 +31,10 @@ struct Args {
     /// Override the new system's nixpkgs commit (a full or abbreviated SHA)
     #[arg(long)]
     new_nixpkgs_rev: Option<String>,
+
+    /// Print the raw unified release-note diff (also the default when redirected)
+    #[arg(long)]
+    raw: bool,
 }
 
 #[derive(Deserialize)]
@@ -85,6 +91,7 @@ fn main() -> Result<()> {
     nixpkgs_version(&agent, &old_rev).context("could not read the old nixpkgs release version")?;
     let version = nixpkgs_version(&agent, &new_rev)?;
     let release = release_notes_filename(&version)?;
+    let render = !args.raw && io::stdout().is_terminal();
     let mut patches = Vec::new();
     for directory in RELEASE_NOTES_DIRS {
         let path = format!("{directory}/{release}");
@@ -92,18 +99,29 @@ fn main() -> Result<()> {
         let new_notes = nixpkgs_file(&agent, &new_rev, &path)?
             .with_context(|| format!("{path} does not exist at nixpkgs {new_rev}"))?;
 
-        if old_notes.as_deref() != Some(&new_notes) {
-            let old_label = match old_notes {
-                Some(_) => format!("a/{path}"),
-                None => "/dev/null".to_owned(),
+        let old = old_notes.as_deref().unwrap_or_default();
+        if old == new_notes {
+            continue;
+        }
+        if render {
+            rendered_diff::write(&mut patches, &path, old, &new_notes)?;
+        } else {
+            let old_label = if old_notes.is_some() {
+                format!("a/{path}")
+            } else {
+                "/dev/null".to_owned()
             };
-            let diff = TextDiff::from_lines(old_notes.as_deref().unwrap_or_default(), &new_notes);
-            diff.unified_diff()
+            TextDiff::from_lines(old, &new_notes)
+                .unified_diff()
                 .header(&old_label, &format!("b/{path}"))
                 .to_writer(&mut patches)?;
         }
     }
-    io::stdout().lock().write_all(&patches)?;
+    if render {
+        anstream::stdout().lock().write_all(&patches)?;
+    } else {
+        io::stdout().lock().write_all(&patches)?;
+    }
     Ok(())
 }
 
