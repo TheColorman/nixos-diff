@@ -9,11 +9,9 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
 use serde::Deserialize;
-use similar::TextDiff;
 
+mod release_notes;
 mod rendered_diff;
-
-const RELEASE_NOTES_DIRS: [&str; 2] = ["nixos/doc/manual/release-notes", "doc/release-notes"];
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -88,35 +86,11 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    nixpkgs_version(&agent, &old_rev).context("could not read the old nixpkgs release version")?;
-    let version = nixpkgs_version(&agent, &new_rev)?;
-    let release = release_notes_filename(&version)?;
+    let old_notes = release_notes::fetch(&agent, &old_rev)?;
+    let new_notes = release_notes::fetch(&agent, &new_rev)?;
     let render = !args.raw && io::stdout().is_terminal();
     let mut patches = Vec::new();
-    for directory in RELEASE_NOTES_DIRS {
-        let path = format!("{directory}/{release}");
-        let old_notes = nixpkgs_file(&agent, &old_rev, &path)?;
-        let new_notes = nixpkgs_file(&agent, &new_rev, &path)?
-            .with_context(|| format!("{path} does not exist at nixpkgs {new_rev}"))?;
-
-        let old = old_notes.as_deref().unwrap_or_default();
-        if old == new_notes {
-            continue;
-        }
-        if render {
-            rendered_diff::write(&mut patches, &path, old, &new_notes)?;
-        } else {
-            let old_label = if old_notes.is_some() {
-                format!("a/{path}")
-            } else {
-                "/dev/null".to_owned()
-            };
-            TextDiff::from_lines(old, &new_notes)
-                .unified_diff()
-                .header(&old_label, &format!("b/{path}"))
-                .to_writer(&mut patches)?;
-        }
-    }
+    release_notes::write(&mut patches, &old_notes, &new_notes, render)?;
     if render {
         anstream::stdout().lock().write_all(&patches)?;
     } else {
@@ -215,41 +189,4 @@ fn resolve_revision(agent: &ureq::Agent, revision: String) -> Result<String> {
 
 fn is_expansion(sha: &str, prefix: &str) -> bool {
     sha.len() == 40 && sha.starts_with(prefix) && is_commit_hash(sha)
-}
-
-fn nixpkgs_version(agent: &ureq::Agent, revision: &str) -> Result<String> {
-    if let Some(version) = nixpkgs_file(agent, revision, "lib/.version")? {
-        return Ok(version);
-    }
-    nixpkgs_file(agent, revision, ".version")?
-        .with_context(|| format!("no nixpkgs release version found at {revision}"))
-}
-
-fn release_notes_filename(version: &str) -> Result<String> {
-    let version = version.trim();
-    let (year, month) = version
-        .split_once('.')
-        .with_context(|| format!("unexpected nixpkgs release version {version:?}"))?;
-    ensure!(
-        [year, month]
-            .iter()
-            .all(|part| part.len() == 2 && part.bytes().all(|byte| byte.is_ascii_digit())),
-        "unexpected nixpkgs release version {version:?}"
-    );
-    Ok(format!("rl-{year}{month}.section.md"))
-}
-
-fn nixpkgs_file(agent: &ureq::Agent, revision: &str, path: &str) -> Result<Option<String>> {
-    let url = format!("https://raw.githubusercontent.com/NixOS/nixpkgs/{revision}/{path}");
-    match agent.get(&url).call() {
-        Ok(mut response) => response
-            .body_mut()
-            .read_to_string()
-            .map(Some)
-            .with_context(|| format!("could not read {path} at nixpkgs {revision}")),
-        Err(ureq::Error::StatusCode(404)) => Ok(None),
-        Err(error) => {
-            Err(error).with_context(|| format!("could not fetch {path} at nixpkgs {revision}"))
-        }
-    }
 }
